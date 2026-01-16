@@ -1,0 +1,323 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<title>万華鏡：Instagramスタイル</title>
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<style>
+body{
+  margin:0;
+  overflow:hidden;
+  /* 初期背景を白に設定 */
+  background:#fff;
+  transition: background-color 3s ease;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+}
+canvas{
+  position:absolute;
+  inset:0;
+}
+
+/* 下部ナビゲーションバー */
+#ui{
+  position:fixed;
+  bottom:0;
+  left:0;
+  right:0;
+  display:flex;
+  justify-content: space-around;
+  align-items: center;
+  background: #fff;
+  padding: 8px 0 calc(8px + env(safe-area-inset-bottom));
+  border-top: 1px solid #dbdbdb;
+  z-index:1000;
+}
+
+button, label {
+  background: none;
+  border: none;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transition: all 0.2s ease;
+  -webkit-tap-highlight-color: transparent;
+}
+
+/* アイコンサイズを大きく調整 */
+.btn-icon {
+  width: 42px; 
+  height: 42px;
+  object-fit: contain;
+  filter: none; 
+}
+
+.nav-text-btn {
+  font-size: 32px; 
+  font-weight: 300;
+  color: #000;
+  width: 50px;
+  height: 50px;
+}
+
+/* モード切替・STOPボタン共通スタイル */
+.control-btn {
+  font-size: 10px;
+  font-weight: 700;
+  padding: 8px 12px;
+  min-width: 70px;
+  border-radius: 20px;
+  text-transform: uppercase;
+  letter-spacing: 0.8px;
+}
+
+/* AUTO：黒背景に白文字 */
+#modeBtn.auto {
+  background: #000;
+  color: #fff;
+  border: 1.5px solid #000;
+}
+
+/* GYRO：白背景に黒文字（白黒反転） */
+#modeBtn.gyro {
+  background: #fff;
+  color: #000;
+  border: 1.5px solid #000;
+}
+
+/* STOPボタン：常に白背景に黒枠 */
+#stopBtn {
+  background: #fff;
+  color: #000;
+  border: 1.5px solid #000;
+}
+
+/* ストップ中のスタイル */
+#stopBtn.active {
+  background: #ff4d4d;
+  color: #fff;
+  border-color: #ff4d4d;
+}
+
+button:active, label:active {
+  opacity: 0.6;
+  transform: scale(0.95);
+}
+
+input[type=file]{ display:none; }
+</style>
+</head>
+
+<body>
+
+<div id="ui">
+  <label>
+    <img src="aicon.png" alt="写真選択" class="btn-icon">
+    <input type="file" id="imgInput" accept="image/*" multiple>
+  </label>
+
+  <button id="minus" class="nav-text-btn">−</button>
+  <button id="plus" class="nav-text-btn">+</button>
+
+  <button id="modeBtn" class="control-btn auto">AUTO</button>
+  <button id="stopBtn" class="control-btn">STOP</button>
+</div>
+
+<canvas id="canvas"></canvas>
+
+<script>
+const canvas = document.getElementById("canvas");
+const ctx = canvas.getContext("2d");
+const imgInput = document.getElementById("imgInput");
+const modeBtn = document.getElementById("modeBtn");
+const stopBtn = document.getElementById("stopBtn");
+
+function resize(){
+  canvas.width = innerWidth;
+  canvas.height = innerHeight;
+}
+resize();
+addEventListener("resize", resize);
+
+let images = [];
+let imgIndex = 0;
+let img = null;
+let slices = 12;
+let mode = 'auto'; 
+let isStopped = false;
+
+// 加速度センサーの許可とイベント登録
+modeBtn.onclick = async () => {
+  if (mode === 'auto') {
+    if (typeof DeviceMotionEvent !== "undefined" && typeof DeviceMotionEvent.requestPermission === "function") {
+      const res = await DeviceMotionEvent.requestPermission();
+      if (res !== "granted") return;
+    }
+    setMode('gyro');
+  } else {
+    setMode('auto');
+  }
+};
+
+stopBtn.onclick = () => {
+  isStopped = !isStopped;
+  stopBtn.innerText = isStopped ? "PLAY" : "STOP";
+  stopBtn.classList.toggle("active", isStopped);
+};
+
+function setMode(m) {
+  mode = m;
+  modeBtn.innerText = m.toUpperCase();
+  modeBtn.className = "control-btn " + m;
+}
+
+function nextImage() {
+  if (images.length < 2) return;
+  imgIndex = (imgIndex + 1) % images.length;
+  img = images[imgIndex];
+  makePalette(img);
+}
+
+// 衝撃検知用の変数
+let lastShockTime = 0;
+const SHOCK_THRESHOLD = 15; // 衝撃の強さ（スマホに合わせて調整してください）
+
+window.addEventListener("devicemotion", e => {
+  const acc = e.acceleration;
+  if (!acc) return;
+
+  // 3軸の加速度から衝撃の強さを計算
+  const totalAcc = Math.sqrt(acc.x ** 2 + acc.y ** 2 + acc.z ** 2);
+
+  if (totalAcc > SHOCK_THRESHOLD) {
+    const now = Date.now();
+    // 1秒に1回以上の連続誤作動を防止
+    if (now - lastShockTime > 1000) {
+      nextImage();
+      lastShockTime = now;
+    }
+  }
+});
+
+let lastBeta = null, lastGamma = null;
+let angle=0, offsetX=0, offsetY=0;
+
+window.addEventListener("deviceorientation", e => {
+  if (mode !== 'gyro' || isStopped) return;
+  if (lastBeta === null) {
+    lastBeta = e.beta; lastGamma = e.gamma;
+    return;
+  }
+  const db = e.beta - lastBeta;
+  const dg = e.gamma - lastGamma;
+  lastBeta = e.beta; lastGamma = e.gamma;
+  if (Math.hypot(db, dg) < 0.05) return;
+  angle += dg * 0.002;
+  offsetX += dg * 4;
+  offsetY += db * 4;
+});
+
+document.getElementById("plus").onclick = () => slices = Math.min(36, slices + 2);
+document.getElementById("minus").onclick = () => slices = Math.max(4, slices - 2);
+
+let palette = [];
+let bgTimer;
+function darkenColor(hex, lum){
+  hex = hex.replace(/[^0-9a-f]/gi,'');
+  let rgb="#";
+  for(let i=0;i<3;i++){
+    let c=parseInt(hex.substr(i*2,2),16);
+    c=Math.round(Math.min(Math.max(0,c+c*lum),255)).toString(16);
+    rgb+=("00"+c).substr(c.length);
+  }
+  return rgb;
+}
+
+function makePalette(image){
+  const c=document.createElement("canvas");
+  const x=c.getContext("2d");
+  c.width=c.height=40;
+  x.drawImage(image,0,0,40,40);
+  const d=x.getImageData(0,0,40,40).data;
+  const m={};
+  for(let i=0;i<d.length;i+=16){
+    const h=((d[i]<<16)|(d[i+1]<<8)|d[i+2]).toString(16).padStart(6,"0");
+    m[h]=(m[h]||0)+1;
+  }
+  palette=Object.keys(m).sort((a,b)=>m[b]-m[a]).slice(0,5).map(h=>darkenColor(h,-0.7));
+  clearInterval(bgTimer);
+  if(palette.length > 0) {
+    document.body.style.backgroundColor = palette[0];
+    bgTimer=setInterval(()=>{
+      document.body.style.backgroundColor = palette[Math.floor(Math.random()*palette.length)];
+    },5000);
+  }
+}
+
+imgInput.onchange = e=>{
+  images = [];
+  imgIndex = 0;
+  const files = [...e.target.files];
+  files.forEach((f, index)=>{
+    const im = new Image();
+    im.src = URL.createObjectURL(f);
+    images.push(im);
+    if(index === 0) {
+      im.onload = ()=>{
+        img = im;
+        makePalette(img);
+      };
+    }
+  });
+};
+
+const TILE = 2;
+function draw(){
+  requestAnimationFrame(draw);
+  if(!img) return;
+  
+  if (!isStopped) {
+    if (mode === 'auto') {
+      const time = performance.now() * 0.001;
+      angle += 0.002;
+      offsetX = Math.sin(time * 0.5) * 100;
+      offsetY = Math.cos(time * 0.7) * 80;
+    } 
+  }
+
+  const w=canvas.width, h=canvas.height;
+  const cx=w/2, cy=h/2;
+  const theta=Math.PI*2/slices;
+  let r=Math.min(w,h)*0.46;
+  ctx.clearRect(0,0,w,h);
+  ctx.save();
+  ctx.beginPath();
+  ctx.arc(cx,cy,r,0,Math.PI*2);
+  ctx.clip();
+  ctx.translate(cx,cy);
+  const base=Math.max(r*2/img.width,r*2/img.height);
+  for(let i=0;i<slices;i++){
+    ctx.save();
+    ctx.rotate(i*theta+angle);
+    ctx.beginPath();
+    ctx.moveTo(0,0);
+    ctx.lineTo(r,-Math.tan(theta/2)*r);
+    ctx.lineTo(r, Math.tan(theta/2)*r);
+    ctx.closePath();
+    ctx.clip();
+    if(i%2) ctx.scale(1,-1);
+    const iw=img.width*base;
+    const ih=img.height*base;
+    for(let x=-TILE;x<=TILE;x++){
+      for(let y=-TILE;y<=TILE;y++){
+        ctx.drawImage(img,-iw/2+offsetX+x*iw,-ih/2+offsetY+y*ih,iw,ih);
+      }
+    }
+    ctx.restore();
+  }
+  ctx.restore();
+}
+draw();
+</script>
+</body>
+</html>
